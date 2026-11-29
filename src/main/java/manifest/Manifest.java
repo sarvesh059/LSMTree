@@ -6,6 +6,7 @@ import core.FileUtils;
 
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -88,55 +89,115 @@ public class Manifest {
             position += expectedHeader.length;
 
             while(position < fileSize){
-                if(position+HEADER_SIZE > fileSize){
-                    throw new IOException( "Truncated manifest record header located at position: "+position + ". File: "+manifestFile.getAbsolutePath());
-                }
-                byte[] header = new byte[HEADER_SIZE];
-                in.readFully(header);
-                position += HEADER_SIZE;
+                ManifestRecord record = null;
 
-                byte[] recordMagicTag = new byte[magic.length];
-                ByteBuffer.wrap(header).get(MAGIC_OFFSET, recordMagicTag);
-
-                if(!Arrays.equals(magic, recordMagicTag)){
-                    throw new IOException("Manifest record not recognised at position: " + (position-HEADER_SIZE) + ". File: "+manifestFile.getAbsolutePath());
-                }
-
-                int readChecksum = ByteBuffer.wrap(header).getInt(CRC_OFFSET);
-                long sequenceNumber = ByteBuffer.wrap(header).getLong(SEQUENCE_OFFSET);
-
-                int payloadLength = ByteBuffer.wrap(header).getInt(LENGTH_OFFSET);
-
-                if(payloadLength < 0){
-                    throw  new IOException("Invalid payload length found at position: "+ (position-HEADER_SIZE) + ". File: "+manifestFile.getAbsolutePath());
+                try{
+                    record = readRecord(in, position, fileSize, manifestFile.getAbsolutePath());
+                } catch (TruncatedRecordException | InvalidPayloadLengthException | CRCMismatchException | UnrecognisedRecordException  e){
+                    if(validRecordExists(manifestFile, position)){
+                        throw e;
+                    }
+                    break;
+                } catch (ShortHeaderException e){
+                    break;
                 }
 
-                if(position + payloadLength > fileSize){
-                    throw new IOException( "Truncated manifest record payload located at position: "+(position-HEADER_SIZE) + ". File: "+manifestFile.getAbsolutePath());
+
+                if(lastSequenceNumber != -1 && record.sequenceNumber() != lastSequenceNumber+1){
+                    throw new IOException("Missing Sequence numbers in manifest between "+lastSequenceNumber+ " and "+record.sequenceNumber() + " at position: "+ position + ". File: "+manifestFile.getAbsolutePath());
                 }
-
-                byte[] payload = new byte[payloadLength];
-                in.readFully(payload);
-                position += payloadLength;
-
-                Checksum crc = newChecksum();
-                crc.update(header, CRC_COVERED_FROM, HEADER_SIZE - CRC_COVERED_FROM);
-                crc.update(payload, 0, payload.length);
-                if(readChecksum != (int) crc.getValue()){
-                    throw new IOException("Corrupted record found at position: "+(position-payloadLength-HEADER_SIZE) + ". File: "+manifestFile.getAbsolutePath());
-                }
-
-                if(lastSequenceNumber != -1 && sequenceNumber != lastSequenceNumber+1) throw new IOException("Missing Sequence numbers in manifest between "+lastSequenceNumber+ " and "+sequenceNumber + " at position: "+ (position-payloadLength-HEADER_SIZE) + ". File: "+manifestFile.getAbsolutePath());
-                lastSequenceNumber = sequenceNumber;
-
-                ManifestPayload  manifestPayload = ManifestPayload.decode(payload);
-                records.add(new ManifestRecord(sequenceNumber, manifestPayload));
-
+                lastSequenceNumber = record.sequenceNumber();
+                position += record.sizeInBytes();
+                records.add(record);
             }
 
         }
 
         return records;
+    }
+
+    private static ManifestRecord readRecord(DataInputStream in, long startPosition, long fileSize, String filePath) throws IOException {
+        if(startPosition+HEADER_SIZE > fileSize){
+            throw new ShortHeaderException( "Truncated manifest record header located at position: "+startPosition + ". File: "+filePath);
+        }
+        byte[] header = new byte[HEADER_SIZE];
+        in.readFully(header);
+
+        byte[] recordMagicTag = new byte[magic.length];
+        ByteBuffer.wrap(header).get(MAGIC_OFFSET, recordMagicTag);
+
+        if(!Arrays.equals(magic, recordMagicTag)){
+            throw new UnrecognisedRecordException("Manifest record not recognised at position: " + (startPosition) + ". File: "+filePath);
+        }
+
+        int readChecksum = ByteBuffer.wrap(header).getInt(CRC_OFFSET);
+        long sequenceNumber = ByteBuffer.wrap(header).getLong(SEQUENCE_OFFSET);
+
+        int payloadLength = ByteBuffer.wrap(header).getInt(LENGTH_OFFSET);
+
+        if(payloadLength < 0){
+            throw new InvalidPayloadLengthException("Invalid payload length found at position: "+ (startPosition) + ". File: "+filePath);
+        }
+
+        if(startPosition + HEADER_SIZE +payloadLength > fileSize){
+            throw new TruncatedRecordException( "Truncated manifest record payload located at position: "+(startPosition) + ". File: "+filePath);
+        }
+
+        byte[] payload = new byte[payloadLength];
+        in.readFully(payload);
+
+        Checksum crc = newChecksum();
+        crc.update(header, CRC_COVERED_FROM, HEADER_SIZE - CRC_COVERED_FROM);
+        crc.update(payload, 0, payload.length);
+        if(readChecksum != (int) crc.getValue()){
+            throw new CRCMismatchException("Corrupted record found at position: "+(startPosition) + ". File: "+filePath);
+        }
+
+        ManifestPayload  manifestPayload = ManifestPayload.decode(payload);
+        return new ManifestRecord(sequenceNumber, manifestPayload, HEADER_SIZE+payloadLength);
+    }
+
+    private static boolean validRecordExists(File manifestFile, long position) throws IOException {
+        try(FileChannel fileChannel = FileChannel.open(manifestFile.toPath())){
+            fileChannel.position(position+HEADER_SIZE);
+            ByteBuffer byteBuffer = ByteBuffer.allocate(magic.length);
+            while(position + HEADER_SIZE < fileChannel.size()){
+                byteBuffer.clear();
+                int bytesRead = fileChannel.read(byteBuffer, position + HEADER_SIZE);
+
+                if (bytesRead == -1) {
+                    break;
+                }
+
+                byteBuffer.flip();
+
+                boolean matches = true;
+
+                for (byte b : magic) {
+                    if (!byteBuffer.hasRemaining() || byteBuffer.get() != b) {
+                        matches = false;
+                        break;
+                    }
+                }
+
+                if(matches){
+                    fileChannel.position(position+HEADER_SIZE);
+                    try{
+                        DataInputStream in = new DataInputStream(Channels.newInputStream(fileChannel));
+                        ManifestRecord record = readRecord(in, position+HEADER_SIZE, fileChannel.size(), manifestFile.getAbsolutePath());
+                    }catch(TruncatedRecordException | InvalidPayloadLengthException | CRCMismatchException | ShortHeaderException  e){
+                        position++;
+                        continue;
+                    }catch(Exception e){
+                        return true;
+                    }
+                    return true;
+                }
+
+                position++;
+            }
+        }
+        return false;
     }
 
     public void rewrite(List<String> segmentIds) throws IOException {
@@ -223,4 +284,33 @@ public class Manifest {
         writeFully(channel, data.getBytes(StandardCharsets.UTF_8));
     }
 
+    static class TruncatedRecordException extends IOException{
+        public TruncatedRecordException(String message){
+            super(message);
+        }
+    }
+
+    static class ShortHeaderException extends IOException{
+        public ShortHeaderException(String message){
+            super(message);
+        }
+    }
+
+    static class InvalidPayloadLengthException extends IOException{
+        public InvalidPayloadLengthException(String message){
+            super(message);
+        }
+    }
+
+    static class CRCMismatchException extends IOException{
+        public CRCMismatchException(String message){
+            super(message);
+        }
+    }
+
+    static class UnrecognisedRecordException extends IOException{
+        public UnrecognisedRecordException(String message){
+            super(message);
+        }
+    }
 }
