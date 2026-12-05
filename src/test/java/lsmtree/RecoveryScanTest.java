@@ -717,35 +717,27 @@ public class RecoveryScanTest {
     }
 
     @Test
-    void everySingleBitFlipBeforeTheLastRecordIsRefusedAndEveryFlipInItDropsIt() throws IOException{
-        String dataFileOfA;
+    void everySingleBitFlipAnywhereInTheManifestRefusesToOpen() throws IOException{
         try(LSMTree<Integer> tree = openTree()){
             tree.put(1, value(1));
             tree.flush();
-            dataFileOfA = tree.segments().getFirst().getDataFile().getName();
             tree.put(2, value(2));
             tree.flush();
         }
         byte[] intact = Files.readAllBytes(manifest());
-        int lastRecord = recordStarts(intact).getLast();
 
         for(int bit = 0; bit < intact.length * 8; bit++){
             byte[] flipped = intact.clone();
             flipped[bit / 8] ^= (byte) (1 << (bit % 8));
             Files.write(manifest(), flipped);
             final int flippedBit = bit;
-            if(bit / 8 < lastRecord){
-                assertThrows(IOException.class, () -> openManifest().readAll(),
-                        () -> "bit " + flippedBit + " (byte " + flippedBit / 8 + ") flipped with a valid record after it, yet the manifest was accepted");
-            }else{
-                assertEquals(List.of(dataFileOfA), openManifest().readAll(),
-                        () -> "bit " + flippedBit + " (byte " + flippedBit / 8 + ") flipped in the last record, with nothing after it: a torn tail, dropped, with A kept");
-            }
+            assertThrows(IOException.class, () -> openManifest().readAll(),
+                    () -> "bit " + flippedBit + " (byte " + flippedBit / 8 + ") flipped, yet the manifest was accepted");
         }
     }
 
     @Test
-    void everySingleBitFlipInATrailingCompactionRecordRollsItBack() throws IOException{
+    void everySingleBitFlipInATrailingCompactionRecordRefusesToOpen() throws IOException{
         CompactedManifest compacted = compactTwoSegments();
         byte[] intact = compacted.afterCompaction();
         int recordStart = compacted.beforeCompaction().length;
@@ -756,8 +748,8 @@ public class RecoveryScanTest {
             flipped[bit / 8] ^= (byte) (1 << (bit % 8));
             Files.write(manifest(), flipped);
             final int flippedBit = bit;
-            assertEquals(compacted.removedNames(), openManifest().readAll(),
-                    () -> "bit " + flippedBit + " (byte " + (flippedBit / 8 - recordStart) + " of the compaction record) flipped: the compaction must roll back to its inputs");
+            assertThrows(IOException.class, () -> openManifest().readAll(),
+                    () -> "bit " + flippedBit + " (byte " + (flippedBit / 8 - recordStart) + " of the compaction record) flipped, yet the manifest was accepted");
         }
 
         // A flip inside a removed name is the dangerous one: misread, it would keep a compacted input live beside the output.
@@ -767,11 +759,7 @@ public class RecoveryScanTest {
         byte[] flippedRemove = intact.clone();
         flippedRemove[removedEntry + removedName.length - 1] ^= 0x01;
         Files.write(manifest(), flippedRemove);
-        try(LSMTree<Integer> tree = openTree()){
-            assertEquals(compacted.removedNames(), dataFileNames(tree), "the whole compaction rolls back: both inputs live, the output not");
-            assertArrayEquals(value(1), tree.get(1));
-            assertArrayEquals(value(2), tree.get(2));
-        }
+        assertRefusedTwiceAndNothingDeleted(compacted.segmentFiles(), "a bit flipped in a removed name of the committed compaction record");
     }
 
     @Test
@@ -884,9 +872,8 @@ public class RecoveryScanTest {
     }
 
     @Test
-    void damageInTheLastTwoRecordsWithNothingValidAfterIsDroppedAsATornTail() throws IOException{
+    void damageInTheLastTwoRecordsRefusesEvenWithNothingValidAfterIt() throws IOException{
         List<Path> segmentFiles = flushThreeSegments();
-        String nameOfA = segmentFiles.get(0).getFileName().toString();
         byte[] intact = Files.readAllBytes(manifest());
         List<Integer> starts = recordStarts(intact);
         int recordB = starts.get(2);
@@ -904,11 +891,7 @@ public class RecoveryScanTest {
 
         for(Map.Entry<String, byte[]> shape: shapes.entrySet()){
             Files.write(manifest(), shape.getValue());
-            assertEquals(List.of(nameOfA), openManifest().readAll(), shape.getKey() + ": the records before the damage are kept");
-            try(LSMTree<Integer> tree = openTree()){
-                assertArrayEquals(value(1), tree.get(1), shape.getKey() + ": A must still serve key 1");
-            }
-            assertAllExist(segmentFiles.subList(0, 3), shape.getKey() + ": A's files must be untouched");
+            assertRefusedTwiceAndNothingDeleted(segmentFiles, shape.getKey() + ", with nothing valid after it");
         }
     }
 }

@@ -8,6 +8,7 @@ public final class FileConstants {
     public static final String BLOOM_FILTER_FILE_PREFIX = "bloomFilter-";
     public static final long STALE_PIN_WARNING_THRESHOLD_IN_MILLIS = 30_000;
     public static final String MANIFEST_FILE_START_LINE = "manifest-start";
+    public static final String QUARANTINE_DIRECTORY = "quarantine";
 
     private FileConstants() {
     }
