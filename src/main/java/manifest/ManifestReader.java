@@ -81,8 +81,8 @@ final class ManifestReader implements Closeable {
             }
 
 
-            if(lastSequenceNumber != -1 && record.sequenceNumber() != lastSequenceNumber+1){
-                throw new IOException("Missing Sequence numbers in manifest between "+lastSequenceNumber+ " and "+record.sequenceNumber() + " at position: "+ position + ". File: "+filePath());
+            if(lastSequenceNumber >= record.sequenceNumber()){
+                throw new IOException("Wrong sequence numbers ordering in manifest: "+lastSequenceNumber+ " and "+record.sequenceNumber() + " at position: "+ position + ". File: "+filePath());
             }
             lastSequenceNumber = record.sequenceNumber();
             position += record.sizeInBytes();

@@ -31,7 +31,7 @@ public class Manifest {
         append(manifestPayload);
     }
 
-    public void append(ManifestPayload manifestPayload) throws IOException{
+    public synchronized void append(ManifestPayload manifestPayload) throws IOException{
         writer.append(() -> encodeRecord(manifestPayload));
     }
 
@@ -56,7 +56,7 @@ public class Manifest {
         return segmentSet.stream().toList();
     }
 
-    public void rewrite(List<String> segmentIds) throws IOException {
+    public synchronized void rewrite(List<String> segmentIds) throws IOException {
         List<SegmentChangeLog> segmentChangeLogList = new ArrayList<>();
         for(String segmentId: segmentIds){
             SegmentChangeLog segmentChangeLog = new SegmentChangeLog(segmentId, SegmentAction.ADDED);
