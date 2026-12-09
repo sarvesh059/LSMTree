@@ -2,6 +2,7 @@ package manifest;
 
 import constants.FileConstants;
 import core.FileUtils;
+import manifest.exceptions.TruncationRollbackFailureException;
 
 import java.io.File;
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.nio.file.StandardOpenOption;
 
 final class ManifestWriter {
     private final File manifestFile;
+    private static final System.Logger LOG = System.getLogger(ManifestWriter.class.getName());
 
     @FunctionalInterface
     interface RecordEncoder {
@@ -26,11 +28,28 @@ final class ManifestWriter {
 
     void append(RecordEncoder recordEncoder) throws IOException{
         try(FileChannel channel = FileChannel.open(manifestFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)){
-            channel.position(channel.size());
+            long originalSize = channel.size();
 
-            byte[] record = recordEncoder.encode();
-            writeFully(channel, record);
-            channel.force(true);
+            try {
+                channel.position(originalSize);
+
+                byte[] record = recordEncoder.encode();
+
+                writeFully(channel, record);
+                channel.force(true);
+
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.ERROR, "Failed to append record to manifest: "+manifestFile.getAbsolutePath(), e);
+                try {
+                    channel.truncate(originalSize);
+                    channel.force(true);
+                } catch (IOException rollbackException) {
+                    LOG.log(System.Logger.Level.ERROR, "Failed to rollback the truncated record: "+manifestFile.getAbsolutePath(), rollbackException);
+                    throw new TruncationRollbackFailureException("Failed to rollback the truncated record: "+ manifestFile.getAbsolutePath() +" with rollback exception: "+ rollbackException.getMessage()+ " original exception: "+ e.getMessage());
+                }
+
+                throw e;
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package lsmtree;
 
 import core.Entry;
+import manifest.exceptions.TruncationRollbackFailureException;
 import sstable.SSTable;
 import wal.WAL;
 import compaction.CompactionStrategy;
@@ -26,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -50,6 +52,8 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     private final RecoveryService<K> recoveryService;
     private final TombStoneRetentionPolicy<K> tombStoneRetentionPolicy;
     private final Manifest manifest;
+    private final AtomicBoolean readOnlyMode;
+    private static final System.Logger LOG = System.getLogger(LSMTree.class.getName());
 
     public LSMTree(KeyCodec<K> codec, Path dataDir, int indexSampleRate, int memTableThreshold, CompactionStrategy<K> compactionStrategy, MergeStrategy<K> mergeStrategy) throws IOException {
         Files.createDirectories(dataDir);
@@ -61,6 +65,7 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
         this.ssTable = new SSTable<>(codec);
         this.version = new AtomicReference<>(new Version<K>(new MemTable<>(memTableThreshold, codec), new ArrayList<>()));
         this.eventCounter = new AtomicLong(0);
+        this.readOnlyMode = new AtomicBoolean(false);
 
         this.cleanUpService = new CleanUpService<>(this::oldestOpenPinAgeInMillis);
         this.segmentFileFactory = new SegmentFileFactory(dataDir);
@@ -116,7 +121,13 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
         FileUtils.fsyncDirectory(this.dataDir);
 
         synchronized (this.manifestLock) {
-            this.manifest.append(segment.getDataFile().getName());
+            try{
+                this.manifest.append(segment.getDataFile().getName());
+            }catch (TruncationRollbackFailureException e){
+                readOnlyMode.set(true);
+                LOG.log(System.Logger.Level.WARNING, "Store switched to Read Only mode");
+                return;
+            }
             this.version.updateAndGet(current -> {
                 List<Segment<K>> newList = new ArrayList<>(current.segments());
                 newList.add(segment);
@@ -140,6 +151,9 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     }
 
     synchronized void put(K key, Value value) throws IOException {
+        if(readOnlyMode.get()) {
+            throw new IllegalStateException("Write operation not allowed in read only mode");
+        }
         Version<K> currentVersion = this.version.get();
 
         Value valueWithId = Value.withId(this.eventCounter.incrementAndGet(), value);
