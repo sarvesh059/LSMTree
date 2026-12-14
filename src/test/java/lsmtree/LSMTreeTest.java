@@ -812,11 +812,10 @@ public class LSMTreeTest {
 
                 assertThrows(IOException.class,
                         () -> firstSession.sharedCompactionLogic(firstSession.segments()));
-                assertEquals(1, firstSession.segmentCount(), "the install succeeded in memory");
-
-                assertTrue(firstSession.segments().getFirst().getDataFile().exists(),
-                        "the output is live in memory, so failed-write cleanup must not delete it: "
-                                + "the failure came after the commit point");
+                assertEquals(dataFileNamesBeforeCompaction, dataFileNames(firstSession),
+                        "a failed append must leave the in-memory segments untouched");
+                assertArrayEquals(singleByte(1), firstSession.get(1));
+                assertArrayEquals(singleByte(2), firstSession.get(2));
             } finally {
                 allowManifestWrites(dir);
             }

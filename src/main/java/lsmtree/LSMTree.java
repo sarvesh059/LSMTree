@@ -1,7 +1,10 @@
 package lsmtree;
 
 import core.Entry;
+import exception.ReadOnlyStoreException;
 import manifest.exceptions.TruncationRollbackFailureException;
+import registrator.SegmentRegistrar;
+import registrator.Version;
 import sstable.SSTable;
 import wal.WAL;
 import compaction.CompactionStrategy;
@@ -13,7 +16,6 @@ import core.key.KeyCodec;
 import cursor.EntrySource;
 import cursor.MergeCursor;
 import cursor.TombStoneRetentionPolicy;
-import manifest.Manifest;
 import memTable.MemTable;
 import service.CleanUpService;
 import service.CompactionService;
@@ -27,9 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 
@@ -40,19 +40,14 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     private final SSTable<K> ssTable;
     private final int memTableThreshold;
     private final int indexSampleRate;
-    private final AtomicReference<Version<K>> version;
     private final AtomicLong eventCounter;
     private long getCallCount = 0;
     private long segmentsConsultedCount = 0;
-    private final Object manifestLock = new Object();
     private final Map<Object, Long> openVersionPins = new ConcurrentHashMap<>();
     private final CompactionService<K> compactionService;
     private final SegmentFileFactory segmentFileFactory;
-    private final CleanUpService<K> cleanUpService;
-    private final RecoveryService<K> recoveryService;
     private final TombStoneRetentionPolicy<K> tombStoneRetentionPolicy;
-    private final Manifest manifest;
-    private final AtomicBoolean readOnlyMode;
+    private final SegmentRegistrar<K> segmentRegistrar;
     private static final System.Logger LOG = System.getLogger(LSMTree.class.getName());
 
     public LSMTree(KeyCodec<K> codec, Path dataDir, int indexSampleRate, int memTableThreshold, CompactionStrategy<K> compactionStrategy, MergeStrategy<K> mergeStrategy) throws IOException {
@@ -63,21 +58,19 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
         this.indexSampleRate = indexSampleRate;
         this.wal = new WAL<>(this.codec, dataDir.resolve(FileConstants.WAL_FILE_NAME).toFile());
         this.ssTable = new SSTable<>(codec);
-        this.version = new AtomicReference<>(new Version<K>(new MemTable<>(memTableThreshold, codec), new ArrayList<>()));
         this.eventCounter = new AtomicLong(0);
-        this.readOnlyMode = new AtomicBoolean(false);
 
-        this.cleanUpService = new CleanUpService<>(this::oldestOpenPinAgeInMillis);
+        CleanUpService<K> cleanUpService = new CleanUpService<>(this::oldestOpenPinAgeInMillis);
         this.segmentFileFactory = new SegmentFileFactory(dataDir);
-        this.recoveryService = new RecoveryService<K>(dataDir, this.ssTable, this.wal, memTableThreshold,
-                this.version, this.manifestLock, codec, manifestFile());
+        RecoveryService<K> recoveryService = new RecoveryService<>(dataDir, this.ssTable, this.wal, memTableThreshold,
+                codec, manifestFile());
 
         try {
-            RecoveryMetaData recoveryMetaData = this.recoveryService.recover();
-            this.manifest = recoveryMetaData.manifest();
+            RecoveryMetaData<K> recoveryMetaData = recoveryService.recover();
+            this.segmentRegistrar = recoveryMetaData.segmentRegistrar();
             this.eventCounter.set(recoveryMetaData.maxEventId());
             this.compactionService = new CompactionService<>(dataDir, indexSampleRate, compactionStrategy, mergeStrategy,
-                    this.version, this.manifestLock, this.cleanUpService, this.manifest);
+                    cleanUpService, this.segmentRegistrar);
         } catch (IOException | RuntimeException e) {
             try {
                 this.wal.close();
@@ -91,7 +84,8 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     }
 
     synchronized void flush() throws IOException {
-        Version<K> currentVersion = this.version.get();
+        if(isStoreReadOnly()) return;
+        Version<K> currentVersion = this.segmentRegistrar.getCurrentVersion();
         MemTable<K> memTable = currentVersion.memTable();
         if (memTable.getSizeInBytes() == 0) return;
 
@@ -105,8 +99,8 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
                 .orElseThrow()
                 .getKey();
 
-        SegmentFiles segmentFiles = null;
-        Segment<K> wipSegment = null;
+        SegmentFiles segmentFiles;
+        Segment<K> wipSegment;
 
         try(ManagedFileSupplier fileFactory = new ManagedFileSupplier(segmentFileFactory::create)){
             segmentFiles = fileFactory.get();
@@ -120,19 +114,10 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
 
         FileUtils.fsyncDirectory(this.dataDir);
 
-        synchronized (this.manifestLock) {
-            try{
-                this.manifest.append(segment.getDataFile().getName());
-            }catch (TruncationRollbackFailureException e){
-                readOnlyMode.set(true);
-                LOG.log(System.Logger.Level.WARNING, "Store switched to Read Only mode");
-                return;
-            }
-            this.version.updateAndGet(current -> {
-                List<Segment<K>> newList = new ArrayList<>(current.segments());
-                newList.add(segment);
-                return new Version<>(new MemTable<>(this.memTableThreshold, this.codec), newList);
-            });
+        try{
+            this.segmentRegistrar.flush(segment, new MemTable<>(this.memTableThreshold, this.codec));
+        }catch (TruncationRollbackFailureException e){
+            return;
         }
         this.wal.reset();
 
@@ -151,10 +136,10 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     }
 
     synchronized void put(K key, Value value) throws IOException {
-        if(readOnlyMode.get()) {
-            throw new IllegalStateException("Write operation not allowed in read only mode");
+        if(isStoreReadOnly()) {
+            throw new ReadOnlyStoreException("Write operation not allowed in read only mode");
         }
-        Version<K> currentVersion = this.version.get();
+        Version<K> currentVersion = this.segmentRegistrar.getCurrentVersion();
 
         Value valueWithId = Value.withId(this.eventCounter.incrementAndGet(), value);
         this.wal.append(key, valueWithId);
@@ -171,7 +156,7 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
 
     Value getValue(K key) throws IOException {
         this.getCallCount++;
-        Version<K> currentVersion = this.version.get();
+        Version<K> currentVersion = this.segmentRegistrar.getCurrentVersion();
 
         Value value = currentVersion.memTable().get(key);
         if (value != null) return value;
@@ -213,7 +198,7 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
 
     public ScanCursor<K, byte[]> scan(K low, K high) throws IOException {
         EntrySource<K> source = scanValues(low, high);
-        return new ScanCursor<K, byte[]>() {
+        return new ScanCursor<>() {
             @Override
             public boolean hasNext() throws IOException {
                 return source.hasNext();
@@ -236,12 +221,7 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
         List<EntrySource<K>> cursors = new ArrayList<>();
         byte[] encodedLow = this.codec.encodeKey(low);
         byte[] encodedHigh = this.codec.encodeKey(high);
-        Predicate<Segment<K>> shouldPinSegment = new Predicate<Segment<K>>() {
-            @Override
-            public boolean test(Segment<K> segment) {
-                return codec.compareEncoded(encodedLow, segment.getMaxKey()) <= 0 && codec.compareEncoded(encodedHigh, segment.getMinKey()) >= 0;
-            }
-        };
+        Predicate<Segment<K>> shouldPinSegment = segment -> codec.compareEncoded(encodedLow, segment.getMaxKey()) <= 0 && codec.compareEncoded(encodedHigh, segment.getMinKey()) >= 0;
         Pair<MemTable<K>, List<Segment<K>>> currentVersionData = currentVersionPinnedData(shouldPinSegment);
         List<Segment<K>> pinnedSegments = currentVersionData.getSecond();
         MemTable<K> memTable = currentVersionData.getFirst();
@@ -277,11 +257,11 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     }
 
     int memTableSizeInBytes() {
-        return this.version.get().memTable().getSizeInBytes();
+        return this.segmentRegistrar.getCurrentVersion().memTable().getSizeInBytes();
     }
 
     int segmentCount() {
-        return this.version.get().segments().size();
+        return this.segmentRegistrar.getCurrentVersion().segments().size();
     }
 
     long getCallCount() {
@@ -301,11 +281,11 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
     }
 
     List<Segment<K>> segments() {
-        return this.version.get().segments();
+        return this.segmentRegistrar.getCurrentVersion().segments();
     }
 
     private <T> T withPinnedSegments(PinnedSegmentsAction<K, T> body) throws IOException {
-        Pair<MemTable<K>, List<Segment<K>>> currentVersionData = currentVersionPinnedData((segment) -> true);
+        Pair<MemTable<K>, List<Segment<K>>> currentVersionData = currentVersionPinnedData((_) -> true);
         List<Segment<K>> pinnedSegments = currentVersionData.getSecond();
 
         try {
@@ -324,7 +304,7 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
         MemTable<K> memTable;
 
         while (true) {
-            Version<K> currentVersion = this.version.get();
+            Version<K> currentVersion = this.segmentRegistrar.getCurrentVersion();
             List<Segment<K>> segmentsSnapshot = new ArrayList<>(currentVersion.segments());
 
             pinnedSegments.clear();
@@ -370,5 +350,9 @@ public class LSMTree<K extends Comparable<K>> implements Closeable {
                 .mapToLong(startTime -> (now - startTime) / 1_000_000)
                 .max()
                 .orElse(-1);
+    }
+
+    private boolean isStoreReadOnly(){
+        return this.segmentRegistrar.isReadOnly();
     }
 }

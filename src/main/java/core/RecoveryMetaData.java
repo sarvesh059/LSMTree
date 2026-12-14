@@ -1,6 +1,6 @@
 package core;
 
-import manifest.Manifest;
+import registrator.SegmentRegistrar;
 
-public record RecoveryMetaData(Manifest manifest, long maxEventId) {
+public record RecoveryMetaData<K extends Comparable<K>>(SegmentRegistrar<K> segmentRegistrar, long maxEventId) {
 }

@@ -2,7 +2,8 @@ package service;
 
 import core.FileUtils;
 import core.RecoveryMetaData;
-import lsmtree.Version;
+import registrator.SegmentRegistrar;
+import registrator.Version;
 import sstable.SSTable;
 import wal.WAL;
 import wal.ReplayResult;
@@ -13,7 +14,6 @@ import core.DataFileMetaData;
 import core.IndexEntry;
 import core.Segment;
 import core.key.KeyCodec;
-import manifest.Manifest;
 import memTable.MemTable;
 
 import java.io.File;
@@ -24,7 +24,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -36,69 +35,26 @@ public class RecoveryService<K extends Comparable<K>> {
     private final WAL<K> wal;
     private final int memTableThreshold;
     private final KeyCodec<K> keyCodec;
-    private final AtomicReference<Version<K>> version;
-    private final Object manifestLock;
     private final File manifestFile;
     private static final System.Logger LOG = System.getLogger(RecoveryService.class.getName());
 
     public RecoveryService(Path dataDir, SSTable<K> ssTable, WAL<K> wal, int memTableThreshold,
-                            AtomicReference<Version<K>> version, Object manifestLock, KeyCodec<K> keyCodec, File manifestFile) {
+                           KeyCodec<K> keyCodec, File manifestFile) {
         this.dataDir = dataDir;
         this.ssTable = ssTable;
         this.wal = wal;
         this.memTableThreshold = memTableThreshold;
-        this.version = version;
-        this.manifestLock = manifestLock;
         this.keyCodec = keyCodec;
         this.manifestFile = manifestFile;
     }
 
-    public RecoveryMetaData recover() throws IOException {
-
-        Version<K> currentVersion = this.version.get();
+    public RecoveryMetaData<K> recover() throws IOException {
         long maxEventId = 0;
-        List<Segment<K>> segments = new ArrayList<>(currentVersion.segments());
 
         Map<String, List<String>> filesGrouping = scanDirectory();
         boolean manifestFileExists = Files.exists(manifestFile.toPath());
         if(!manifestFileExists && !filesGrouping.isEmpty()) throw new IOException("Manifest file ("+manifestFile.getAbsolutePath()+") does not exist while "+filesGrouping.size()+" segments are present.");
 
-        Manifest manifest = Manifest.initialiseManifestFile(manifestFile);
-        LinkedHashSet<String> liveDataFiles = new LinkedHashSet<>(manifest.readAll());
-
-
-        for (String dataFileName : liveDataFiles) {
-            String indexFileName = FileConstants.INDEX_FILE_PREFIX + dataFileName.substring(FileConstants.DATA_FILE_PREFIX.length());
-            String bloomFilterFileName = FileConstants.BLOOM_FILTER_FILE_PREFIX + dataFileName.substring(FileConstants.DATA_FILE_PREFIX.length());
-            File dataFile = this.dataDir.resolve(dataFileName).toFile();
-            File indexFile = this.dataDir.resolve(indexFileName).toFile();
-            File bloomFilterFile = this.dataDir.resolve(bloomFilterFileName).toFile();
-            List<String> files = filesGrouping.getOrDefault(dataFileName, List.of());
-            boolean dataFileExists = files.contains(dataFileName);
-            boolean indexFileExists = files.contains(indexFileName);
-            boolean bloomFilterExists = files.contains(bloomFilterFileName);
-            if (!dataFileExists || !indexFileExists || !bloomFilterExists) {
-                throw new IOException(String.format(
-                        "%s is listed live in %s but its files are incomplete "
-                                + "(dataFile=%b, indexFile=%b, bloomFilter=%b). Refusing to open rather "
-                                + "than serve incomplete reads.",
-                        dataFileName, manifest.getFilePath(), dataFileExists, indexFileExists, bloomFilterExists));
-            }
-
-            try (RandomAccessFile bloomFilterFileReader = new RandomAccessFile(bloomFilterFile, "r")) {
-                List<IndexEntry> index = this.ssTable.loadIndex(indexFile);
-                byte[] minKey = this.ssTable.minKey(dataFile, index);
-                byte[] maxKey = this.ssTable.maxKey(dataFile, index);
-                DataFileMetaData dataFileMetaData = this.ssTable.getMetaData(dataFile);
-                Segment<K> segment = new Segment<>(dataFile, indexFile, bloomFilterFile, index,
-                        BloomFilter.readFrom(bloomFilterFileReader), dataFileMetaData.entryCount(), dataFileMetaData.maxEventId());
-                segment.setMinKey(minKey);
-                segment.setMaxKey(maxKey);
-                segment.setLevel(dataFileMetaData.level());
-                maxEventId = Math.max(maxEventId, segment.getMaxEventId());
-                segments.add(segment);
-            }
-        }
 
         MemTable<K> newMemTable = new MemTable<>(this.memTableThreshold, this.keyCodec);
         ReplayResult replayResult = this.wal.replay(newMemTable);
@@ -108,29 +64,26 @@ public class RecoveryService<K extends Comparable<K>> {
                             + replayResult.stopReason() + " after " + replayResult.recordsRecovered()
                             + " records. See the preceding WAL entry for the failing offset.");
         }
-        this.version.updateAndGet((_) -> new Version<K>(newMemTable, segments));
+        SegmentRegistrar<K> segmentRegistrar = SegmentRegistrar.open(manifestFile, newMemTable, (segmentId, directory) ->{
+            validateSegment(segmentId, filesGrouping);
+            return loadSegment(segmentId, directory);
+        });
 
+        maxEventId = segmentRegistrar.getCurrentVersion().segments().stream().map(Segment::getMaxEventId).max(Long::compareTo).orElse(maxEventId);
+        cleanOrphanFiles(segmentRegistrar.getCurrentVersion().segments(), filesGrouping);
+        return new RecoveryMetaData<K>(segmentRegistrar, Math.max(maxEventId, this.wal.getLatestEventId()));
+    }
 
-        for (String dataFileName : filesGrouping.keySet()) {
-            if (liveDataFiles.contains(dataFileName)) continue;
+    private void cleanOrphanFiles(List<Segment<K>> segments, Map<String, List<String>> filesGrouping) {
+        segments.forEach(kSegment -> filesGrouping.remove(kSegment.getDataFile().getName()));
+        for(String fileName: filesGrouping.keySet()){
             try {
-                deleteSegmentFiles(dataFileName);
+                deleteSegmentFiles(fileName);
             } catch (IOException e) {
                 LOG.log(System.Logger.Level.WARNING, "failed to delete unaccounted segment "
-                        + dataFileName + " left over from a prior crash: " + e.getMessage());
+                        + fileName + " left over from a prior crash: " + e.getMessage(), e);
             }
         }
-
-        try {
-            synchronized (this.manifestLock) {
-                manifest.rewrite(liveDataFiles.stream().toList());
-            }
-        } catch (IOException e) {
-            LOG.log(System.Logger.Level.WARNING, "could not compact the manifest at " + manifest.getFilePath()
-                    + "; opening anyway with its uncompacted contents: " + e.getMessage());
-        }
-
-        return new RecoveryMetaData(manifest, Math.max(maxEventId, this.wal.getLatestEventId()));
     }
 
     private void deleteSegmentFiles(String dataFileName) throws IOException {
@@ -155,5 +108,42 @@ public class RecoveryService<K extends Comparable<K>> {
             }
         }
         return segmentFiles;
+    }
+
+    private void validateSegment(String dataFileName, Map<String, List<String>> filesGrouping) throws IOException {
+            String indexFileName = FileConstants.INDEX_FILE_PREFIX + dataFileName.substring(FileConstants.DATA_FILE_PREFIX.length());
+            String bloomFilterFileName = FileConstants.BLOOM_FILTER_FILE_PREFIX + dataFileName.substring(FileConstants.DATA_FILE_PREFIX.length());
+            List<String> files = filesGrouping.getOrDefault(dataFileName, List.of());
+            boolean dataFileExists = files.contains(dataFileName);
+            boolean indexFileExists = files.contains(indexFileName);
+            boolean bloomFilterExists = files.contains(bloomFilterFileName);
+            if (!dataFileExists || !indexFileExists || !bloomFilterExists) {
+                throw new IOException(String.format(
+                        "%s is listed live in %s but its files are incomplete "
+                                + "(dataFile=%b, indexFile=%b, bloomFilter=%b). Refusing to open rather "
+                                + "than serve incomplete reads.",
+                        dataFileName, this.manifestFile.getAbsolutePath(), dataFileExists, indexFileExists, bloomFilterExists));
+            }
+    }
+
+    private Segment<K> loadSegment(String dataFileName, Path directory) throws IOException {
+            String indexFileName = FileConstants.INDEX_FILE_PREFIX + dataFileName.substring(FileConstants.DATA_FILE_PREFIX.length());
+            String bloomFilterFileName = FileConstants.BLOOM_FILTER_FILE_PREFIX + dataFileName.substring(FileConstants.DATA_FILE_PREFIX.length());
+            File dataFile = directory.resolve(dataFileName).toFile();
+            File indexFile = directory.resolve(indexFileName).toFile();
+            File bloomFilterFile = directory.resolve(bloomFilterFileName).toFile();
+
+            try (RandomAccessFile bloomFilterFileReader = new RandomAccessFile(bloomFilterFile, "r")) {
+                List<IndexEntry> index = this.ssTable.loadIndex(indexFile);
+                byte[] minKey = this.ssTable.minKey(dataFile, index);
+                byte[] maxKey = this.ssTable.maxKey(dataFile, index);
+                DataFileMetaData dataFileMetaData = this.ssTable.getMetaData(dataFile);
+                Segment<K> segment = new Segment<>(dataFile, indexFile, bloomFilterFile, index,
+                        BloomFilter.readFrom(bloomFilterFileReader), dataFileMetaData.entryCount(), dataFileMetaData.maxEventId());
+                segment.setMinKey(minKey);
+                segment.setMaxKey(maxKey);
+                segment.setLevel(dataFileMetaData.level());
+                return segment;
+            }
     }
 }

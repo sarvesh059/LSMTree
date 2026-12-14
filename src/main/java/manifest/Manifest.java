@@ -36,13 +36,9 @@ public class Manifest {
     }
 
     public List<String> readAll() throws IOException {
-        List<ManifestRecord> records;
-        try(ManifestReader reader = ManifestReader.open(this.manifestFile)){
-            records = reader.readAllRecords();
-        }
+        List<ManifestPayload> payloads = readPayloads();
         Set<String> segmentSet = new LinkedHashSet<>();
-        for(ManifestRecord record: records){
-            ManifestPayload payload = record.manifestPayload();
+        for(ManifestPayload payload: payloads){
             for(SegmentChangeLog segmentChangeLog: payload.getSegmentChangeLogs()){
                 if(segmentChangeLog.segmentAction().equals(SegmentAction.ADDED)){
                     segmentSet.add(segmentChangeLog.segmentId());
@@ -54,6 +50,14 @@ public class Manifest {
             }
         }
         return segmentSet.stream().toList();
+    }
+
+    public List<ManifestPayload> readPayloads() throws IOException {
+        List<ManifestRecord> records;
+        try(ManifestReader reader = ManifestReader.open(this.manifestFile)){
+            records = reader.readAllRecords();
+        }
+        return records.stream().map(ManifestRecord::manifestPayload).toList();
     }
 
     public synchronized void rewrite(List<String> segmentIds) throws IOException {

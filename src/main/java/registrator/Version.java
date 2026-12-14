@@ -1,4 +1,4 @@
-package lsmtree;
+package registrator;
 
 import core.Segment;
 import memTable.MemTable;

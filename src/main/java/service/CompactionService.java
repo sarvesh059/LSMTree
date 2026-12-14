@@ -1,72 +1,64 @@
 package service;
 
-import constants.SegmentAction;
 import core.ManagedFileSupplier;
-import lsmtree.Version;
+import exception.LiveSetBuildingException;
+import exception.ReadOnlyStoreException;
+import manifest.exceptions.TruncationRollbackFailureException;
+import registrator.SegmentRegistrar;
+import registrator.Version;
 import compaction.CompactionStrategy;
 import compaction.MergeStrategy;
 import core.FileUtils;
 import core.Segment;
-import manifest.Manifest;
-import manifest.ManifestPayload;
-import manifest.SegmentChangeLog;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class CompactionService<K extends Comparable<K>> {
     private final Path dataDir;
     private final int indexSampleRate;
     private final CompactionStrategy<K> compactionStrategy;
     private final MergeStrategy<K> mergeStrategy;
-    private final AtomicReference<Version<K>> version;
-    private final Object manifestLock;
     private final CleanUpService<K> cleanUpService;
     private final ExecutorService compactionExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean compactionInProgress = new AtomicBoolean(false);
     private final SegmentFileFactory segmentFileFactory;
-    private final Manifest manifest;
+    private final SegmentRegistrar<K> segmentRegistrar;
 
     public CompactionService(Path dataDir, int indexSampleRate, CompactionStrategy<K> compactionStrategy,
-                              MergeStrategy<K> mergeStrategy, AtomicReference<Version<K>> version,
-                              Object manifestLock, CleanUpService<K> cleanUpService, Manifest manifest) {
+                             MergeStrategy<K> mergeStrategy,
+                             CleanUpService<K> cleanUpService, SegmentRegistrar<K> segmentRegistrar) {
         this.dataDir = dataDir;
         this.indexSampleRate = indexSampleRate;
         this.compactionStrategy = compactionStrategy;
         this.mergeStrategy = mergeStrategy;
-        this.version = version;
-        this.manifestLock = manifestLock;
         this.cleanUpService = cleanUpService;
         this.segmentFileFactory = new SegmentFileFactory(dataDir);
-        this.manifest = manifest;
+        this.segmentRegistrar = segmentRegistrar;
     }
 
     public void checkAndCompactAsync() {
-        List<Segment<K>> live = liveSegments(this.version.get());
-        if (this.compactionStrategy.shouldCompact(live) && this.compactionInProgress.compareAndSet(false, true)) {
+        List<Segment<K>> live = liveSegments(this.segmentRegistrar.getCurrentVersion());
+        if (!this.segmentRegistrar.isReadOnly() && this.compactionStrategy.shouldCompact(live) && this.compactionInProgress.compareAndSet(false, true)) {
             List<Segment<K>> selectedSegments = this.compactionStrategy.select(live);
             compactionExecutor.submit(() -> runCompactionAsync(selectedSegments, live));
         }
     }
 
     public void sharedCompactionLogic(List<Segment<K>> selectedSegments) throws IOException {
-        List<Segment<K>> live = liveSegments(this.version.get());
+        List<Segment<K>> live = liveSegments(this.segmentRegistrar.getCurrentVersion());
         sharedCompactionLogic(selectedSegments, live);
     }
 
     void sharedCompactionLogic(List<Segment<K>> selectedSegments, List<Segment<K>> segmentsSnapshot) throws IOException {
-
+        if(this.segmentRegistrar.isReadOnly()) return;
         List<Segment<K>> pinnedSegments = new ArrayList<>();
         for(Segment<K> segment: selectedSegments){
             if(segment.pin()){
@@ -82,24 +74,20 @@ public class CompactionService<K extends Comparable<K>> {
             newSegments.addAll(this.mergeStrategy.merge(selectedSegments, segmentsSnapshot, fileFactory, this.indexSampleRate));
             FileUtils.fsyncDirectory(this.dataDir);
             fileFactory.commit();
-        }finally {
+        }
+        finally {
             selectedSegments.forEach(Segment::unpin);
         }
 
+        try{
 
-        // Install before recording, not the reverse: tryReplaceSegments can fail validation, and
-        // recording first would then leave the manifest asserting a change memory never made.
-        // A crash in the gap only rolls the compaction back.
-        synchronized (this.manifestLock) {
-            if(!tryReplaceSegments(selectedSegments, newSegments)){
-                newSegments.forEach(Segment::markDeleted);
-                cleanUpService.cleanUp(newSegments);
-                return;
-            }
-            List<SegmentChangeLog> segmentChangeLogs = new ArrayList<>(newSegments.stream().map(kSegment -> new SegmentChangeLog(kSegment.getDataFile().getName(), SegmentAction.ADDED)).toList());
-            segmentChangeLogs.addAll(selectedSegments.stream().map(kSegment -> new SegmentChangeLog(kSegment.getDataFile().getName(), SegmentAction.REMOVED)).toList());
-            this.manifest.append(new ManifestPayload(segmentChangeLogs));
+            this.segmentRegistrar.compaction(newSegments, selectedSegments);
+        }catch (ReadOnlyStoreException | LiveSetBuildingException e){
+            newSegments.forEach(Segment::markDeleted);
+            cleanUpService.cleanUp(newSegments);
+            return;
         }
+
 
         selectedSegments.forEach(Segment::markDeleted);
 
@@ -139,24 +127,5 @@ public class CompactionService<K extends Comparable<K>> {
         } catch (InterruptedException e) {
             throw new RuntimeException(e);
         }
-    }
-
-    private boolean tryReplaceSegments(List<Segment<K>> supersededSegments, List<Segment<K>> newSegments){
-        Set<Segment<K>> supersededSegmentsSet = Collections.newSetFromMap(new IdentityHashMap<>());
-        supersededSegmentsSet.addAll(supersededSegments);
-        AtomicBoolean segmentListUnchanged = new AtomicBoolean(true);
-        this.version.updateAndGet((currentVersion) -> {
-            List<Segment<K>> currentVersionSegmentList = new ArrayList<>(currentVersion.segments());
-            int initialSize = currentVersionSegmentList.size();
-            currentVersionSegmentList.removeAll(supersededSegmentsSet);
-            if(initialSize - supersededSegmentsSet.size() != currentVersionSegmentList.size()){
-                segmentListUnchanged.set(false);
-                return currentVersion;
-            }
-            currentVersionSegmentList.addAll(newSegments);
-            return new Version<>(currentVersion.memTable(), currentVersionSegmentList);
-        });
-
-        return segmentListUnchanged.get();
     }
 }
