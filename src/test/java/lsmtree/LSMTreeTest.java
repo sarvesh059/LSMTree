@@ -870,8 +870,11 @@ public class LSMTreeTest {
 
             assertTrue(staleSelection.getFirst().getDataFile().exists(),
                     "precondition: the held cursor must have blocked cleanUp");
+            byte[] manifestBeforeStaleAttempt = Files.readAllBytes(manifestPath(dir));
             firstSession.sharedCompactionLogic(staleSelection);
             assertEquals(1, firstSession.segmentCount(), "sanity: the stale install was rejected");
+            assertArrayEquals(manifestBeforeStaleAttempt, Files.readAllBytes(manifestPath(dir)),
+                    "a rejected compaction must append no record: the rule runs before the append");
         }
 
         try (LSMTree<Integer> secondSession = new LSMTree<>(codec, dir, SAMPLE_EVERY, THRESHOLD,

@@ -8,16 +8,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class Manifest {
     private final File manifestFile;
     private final AtomicLong sequenceNumber;
     private final ManifestWriter writer;
-    private static final System.Logger LOG = System.getLogger(Manifest.class.getName());
 
     private Manifest(File manifestFile, long sequenceNumber){
         this.manifestFile = manifestFile;
@@ -25,31 +22,8 @@ public class Manifest {
         this.writer = new ManifestWriter(manifestFile);
     }
 
-    public void append(String segmentId) throws IOException {
-        SegmentChangeLog segmentChangeLog = new SegmentChangeLog(segmentId, SegmentAction.ADDED);
-        ManifestPayload manifestPayload = new ManifestPayload(List.of(segmentChangeLog));
-        append(manifestPayload);
-    }
-
     public synchronized void append(ManifestPayload manifestPayload) throws IOException{
         writer.append(() -> encodeRecord(manifestPayload));
-    }
-
-    public List<String> readAll() throws IOException {
-        List<ManifestPayload> payloads = readPayloads();
-        Set<String> segmentSet = new LinkedHashSet<>();
-        for(ManifestPayload payload: payloads){
-            for(SegmentChangeLog segmentChangeLog: payload.getSegmentChangeLogs()){
-                if(segmentChangeLog.segmentAction().equals(SegmentAction.ADDED)){
-                    segmentSet.add(segmentChangeLog.segmentId());
-                }else if(segmentChangeLog.segmentAction().equals(SegmentAction.REMOVED)){
-                    if(!segmentSet.remove(segmentChangeLog.segmentId())){
-                        LOG.log(System.Logger.Level.WARNING, "Skipping "+segmentChangeLog.segmentId()+" as the segment is not live");
-                    }
-                }
-            }
-        }
-        return segmentSet.stream().toList();
     }
 
     public List<ManifestPayload> readPayloads() throws IOException {

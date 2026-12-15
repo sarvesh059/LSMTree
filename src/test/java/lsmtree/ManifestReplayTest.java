@@ -33,7 +33,7 @@ public class ManifestReplayTest extends RecoveryTestBase {
             assertEquals(recordStarts(before).size() + 1, recordStarts(after).size(),
                     "one logical change is one record, however many segments it removes and adds");
             assertEquals(tree.segments().stream().map(segment -> segment.getDataFile().getName()).toList(),
-                    openManifest().readAll(),
+                    replayedLiveSegments(),
                     "replaying the manifest must give exactly the segments live in memory");
         }
     }
@@ -85,7 +85,7 @@ public class ManifestReplayTest extends RecoveryTestBase {
                 }
 
                 final int completedStep = step;
-                assertEquals(dataFileNames(tree), openManifest().readAll(),
+                assertEquals(dataFileNames(tree), replayedLiveSegments(),
                         () -> "after step " + completedStep + ", replaying the manifest must give exactly the segments live in memory, in order");
 
                 if(step % 15 == 0){

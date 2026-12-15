@@ -7,7 +7,9 @@ import core.Segment;
 import core.key.KeyCodec;
 import core.key.KeyCodecImpl.IntegerKeyCodec;
 import manifest.Manifest;
+import memTable.MemTable;
 import org.junit.jupiter.api.io.TempDir;
+import registrator.SegmentRegistrar;
 import sstable.SSTable;
 
 import java.io.DataOutputStream;
@@ -18,9 +20,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import java.util.zip.CRC32C;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -30,6 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 abstract class RecoveryTestBase {
     static final int SAMPLE_EVERY = 5;
     static final int NEVER_FLUSHES = 1_000_000;
@@ -43,6 +49,26 @@ abstract class RecoveryTestBase {
 
     Manifest openManifest() throws IOException {
         return Manifest.initialiseManifestFile(manifest().toFile());
+    }
+
+    List<String> replayedLiveSegments() throws IOException {
+        Path replayDir = Files.createTempDirectory("replay");
+        try {
+            Path manifestCopy = replayDir.resolve(FileConstants.MANIFEST_FILE_NAME);
+            Files.copy(manifest(), manifestCopy);
+            SegmentRegistrar<Integer> registrar = SegmentRegistrar.open(manifestCopy.toFile(),
+                    new MemTable<>(NEVER_FLUSHES, new IntegerKeyCodec()), (segmentId, directory) -> {
+                        @SuppressWarnings("unchecked")
+                        Segment<Integer> segment = mock(Segment.class);
+                        when(segment.getDataFile()).thenReturn(directory.resolve(segmentId).toFile());
+                        return segment;
+                    });
+            return registrar.getCurrentVersion().segments().stream().map(segment -> segment.getDataFile().getName()).toList();
+        } finally {
+            try (Stream<Path> files = Files.walk(replayDir)) {
+                for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(file);
+            }
+        }
     }
 
     LSMTree<Integer> openTree() throws IOException {

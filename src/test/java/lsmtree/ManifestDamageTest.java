@@ -148,7 +148,7 @@ public class ManifestDamageTest extends RecoveryTestBase {
                     assertArrayEquals(value(1), tree.get(1), () -> context + ": A's record is intact, so key 1 must be served from A");
                     assertArrayEquals(value(2), tree.get(2), () -> context + ": B's record never committed, so key 2 must replay from the WAL");
                 }
-                assertEquals(List.of(dataFileOfA), openManifest().readAll(), () -> context + ": the torn record is dropped and only A is live");
+                assertEquals(List.of(dataFileOfA), replayedLiveSegments(), () -> context + ": the torn record is dropped and only A is live");
                 assertAllExist(filesOfA, context + ": dropping the torn tail must not touch A's files");
             }
         }
@@ -169,7 +169,7 @@ public class ManifestDamageTest extends RecoveryTestBase {
             flipped[bit / 8] ^= (byte) (1 << (bit % 8));
             Files.write(manifest(), flipped);
             final int flippedBit = bit;
-            assertThrows(IOException.class, () -> openManifest().readAll(),
+            assertThrows(IOException.class, () -> openManifest().readPayloads(),
                     () -> "bit " + flippedBit + " (byte " + flippedBit / 8 + ") flipped, yet the manifest was accepted");
         }
     }
@@ -186,7 +186,7 @@ public class ManifestDamageTest extends RecoveryTestBase {
             flipped[bit / 8] ^= (byte) (1 << (bit % 8));
             Files.write(manifest(), flipped);
             final int flippedBit = bit;
-            assertThrows(IOException.class, () -> openManifest().readAll(),
+            assertThrows(IOException.class, () -> openManifest().readPayloads(),
                     () -> "bit " + flippedBit + " (byte " + (flippedBit / 8 - recordStart) + " of the compaction record) flipped, yet the manifest was accepted");
         }
 
