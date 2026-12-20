@@ -2,6 +2,7 @@ package manifest;
 
 import constants.FileConstants;
 import manifest.RecordCodec.RecordHeader;
+import manifest.dto.ManifestData;
 import manifest.dto.ManifestRecord;
 import manifest.exceptions.CRCMismatchException;
 import manifest.exceptions.InvalidPayloadLengthException;
@@ -45,7 +46,7 @@ final class ManifestReader implements Closeable {
         return new ManifestReader(manifestFile, FileChannel.open(manifestFile.toPath(), StandardOpenOption.READ));
     }
 
-    List<ManifestRecord> readAllRecords() throws IOException{
+    ManifestData readAllRecords() throws IOException{
         List<ManifestRecord> records = new ArrayList<>();
         long fileSize = fileChannel.size();
         long position = 0;
@@ -90,7 +91,7 @@ final class ManifestReader implements Closeable {
             records.add(record);
         }
 
-        return records;
+        return new ManifestData(records, lastSequenceNumber, position);
     }
 
     private ManifestRecord readRecord(ByteSource source, long startPosition, long fileSize) throws IOException {

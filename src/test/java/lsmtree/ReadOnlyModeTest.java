@@ -10,6 +10,7 @@ import core.key.KeyCodecImpl.IntegerKeyCodec;
 import exception.ReadOnlyStoreException;
 import manifest.Manifest;
 import manifest.ManifestPayload;
+import manifest.dto.InitialiseManifestResult;
 import manifest.exceptions.TruncationRollbackFailureException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,13 +66,14 @@ public class ReadOnlyModeTest extends RecoveryTestBase{
         };
         try (MockedStatic<Manifest> manifests = mockStatic(Manifest.class, CALLS_REAL_METHODS)) {
             manifests.when(() -> Manifest.initialiseManifestFile(any(File.class))).thenAnswer(open -> {
-                Manifest spied = spy((Manifest) open.callRealMethod());
+                InitialiseManifestResult opened = (InitialiseManifestResult) open.callRealMethod();
+                Manifest spied = spy(opened.manifest());
                 doAnswer(append -> {
                     if (!failWhen.get().test(append.getArgument(0))) return append.callRealMethod();
                     if (landBeforeFailing.get()) append.callRealMethod();
                     throw new TruncationRollbackFailureException("injected in-doubt append");
                 }).when(spied).append(any(ManifestPayload.class));
-                return spied;
+                return new InitialiseManifestResult(spied, opened.manifestRecords());
             });
             FullCompactStrategy<Integer> countingStrategy = new FullCompactStrategy<>(compactionThreshold) {
                 @Override

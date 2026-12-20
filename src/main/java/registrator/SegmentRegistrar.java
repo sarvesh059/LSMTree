@@ -6,6 +6,8 @@ import exception.LiveSetBuildingException;
 import exception.ReadOnlyStoreException;
 import manifest.Manifest;
 import manifest.ManifestPayload;
+import manifest.dto.InitialiseManifestResult;
+import manifest.dto.ManifestRecord;
 import manifest.dto.SegmentChangeLog;
 import manifest.exceptions.TruncationRollbackFailureException;
 import memTable.MemTable;
@@ -33,12 +35,13 @@ public class SegmentRegistrar<K extends Comparable<K>> {
     }
 
     public static <K extends  Comparable<K>> SegmentRegistrar<K> open(File manifestFile, MemTable<K> memTable, SegmentLoader<K> segmentLoader) throws IOException {
-        Manifest manifest = Manifest.initialiseManifestFile(manifestFile);
+        InitialiseManifestResult initialiseManifestResult = Manifest.initialiseManifestFile(manifestFile);
+        Manifest manifest = initialiseManifestResult.manifest();
         LiveSetBuilder<String> liveSetBuilder = new LiveSetBuilder<>(List.of(), Function.identity());
-        for(ManifestPayload payload: manifest.readPayloads()){
+        for(ManifestRecord record: initialiseManifestResult.manifestRecords()){
             List<String> added = new ArrayList<>();
             List<String> removed = new ArrayList<>();
-            for (SegmentChangeLog segmentChangeLog : payload.getSegmentChangeLogs()) {
+            for (SegmentChangeLog segmentChangeLog : record.manifestPayload().getSegmentChangeLogs()) {
                 if (segmentChangeLog.segmentAction() == SegmentAction.ADDED) added.add(segmentChangeLog.segmentId());
                 else if (segmentChangeLog.segmentAction() == SegmentAction.REMOVED) removed.add(segmentChangeLog.segmentId());
             }

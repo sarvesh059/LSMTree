@@ -48,7 +48,7 @@ abstract class RecoveryTestBase {
     Path dir;
 
     Manifest openManifest() throws IOException {
-        return Manifest.initialiseManifestFile(manifest().toFile());
+        return Manifest.initialiseManifestFile(manifest().toFile()).manifest();
     }
 
     List<String> replayedLiveSegments() throws IOException {

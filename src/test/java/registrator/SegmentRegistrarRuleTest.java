@@ -79,7 +79,7 @@ class SegmentRegistrarRuleTest {
     }
 
     private void writeManifest(List<String> added, List<String> removed) throws IOException {
-        Manifest manifest = Manifest.initialiseManifestFile(manifestFile());
+        Manifest manifest = Manifest.initialiseManifestFile(manifestFile()).manifest();
         for (String id : LIVE) manifest.append(new ManifestPayload(List.of(new SegmentChangeLog(id, SegmentAction.ADDED))));
         List<SegmentChangeLog> changes = new ArrayList<>();
         added.forEach(id -> changes.add(new SegmentChangeLog(id, SegmentAction.ADDED)));

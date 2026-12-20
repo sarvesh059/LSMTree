@@ -169,7 +169,7 @@ public class ManifestDamageTest extends RecoveryTestBase {
             flipped[bit / 8] ^= (byte) (1 << (bit % 8));
             Files.write(manifest(), flipped);
             final int flippedBit = bit;
-            assertThrows(IOException.class, () -> openManifest().readPayloads(),
+            assertThrows(IOException.class, this::openManifest,
                     () -> "bit " + flippedBit + " (byte " + flippedBit / 8 + ") flipped, yet the manifest was accepted");
         }
     }
@@ -186,7 +186,7 @@ public class ManifestDamageTest extends RecoveryTestBase {
             flipped[bit / 8] ^= (byte) (1 << (bit % 8));
             Files.write(manifest(), flipped);
             final int flippedBit = bit;
-            assertThrows(IOException.class, () -> openManifest().readPayloads(),
+            assertThrows(IOException.class, this::openManifest,
                     () -> "bit " + flippedBit + " (byte " + (flippedBit / 8 - recordStart) + " of the compaction record) flipped, yet the manifest was accepted");
         }
 

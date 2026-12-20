@@ -2,7 +2,8 @@ package manifest;
 
 import constants.FileConstants;
 import constants.SegmentAction;
-import manifest.dto.ManifestRecord;
+import manifest.dto.InitialiseManifestResult;
+import manifest.dto.ManifestData;
 import manifest.dto.SegmentChangeLog;
 
 import java.io.*;
@@ -13,10 +14,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
+
 public class Manifest {
     private final File manifestFile;
     private final AtomicLong sequenceNumber;
     private final ManifestWriter writer;
+    private static final System.Logger LOGGER = System.getLogger(Manifest.class.getName());
 
     private Manifest(File manifestFile, long sequenceNumber){
         this.manifestFile = manifestFile;
@@ -26,14 +29,6 @@ public class Manifest {
 
     public synchronized void append(ManifestPayload manifestPayload) throws IOException{
         writer.append(() -> encodeRecord(manifestPayload));
-    }
-
-    public List<ManifestPayload> readPayloads() throws IOException {
-        List<ManifestRecord> records;
-        try(ManifestReader reader = ManifestReader.open(this.manifestFile)){
-            records = reader.readAllRecords();
-        }
-        return records.stream().map(ManifestRecord::manifestPayload).toList();
     }
 
     public synchronized void rewrite(List<String> segmentIds) throws IOException {
@@ -46,22 +41,28 @@ public class Manifest {
         writer.rewrite(() -> encodeRecord(manifestPayload));
     }
 
-    public static Manifest initialiseManifestFile(File manifestFile) throws IOException{
+    public static InitialiseManifestResult initialiseManifestFile(File manifestFile) throws IOException{
         if(manifestFile.exists()){
             byte[] expectedHeader = FileConstants.MANIFEST_FILE_START_LINE.getBytes(StandardCharsets.UTF_8);
-            if(Files.size(manifestFile.toPath()) < expectedHeader.length){
+            long fileSize= Files.size(manifestFile.toPath());
+            if(fileSize< expectedHeader.length){
                 throw new IOException("Truncated Manifest header found: "+ manifestFile.getAbsolutePath());
             }
-            List<ManifestRecord> manifestRecords;
+            ManifestData manifestData;
             try(ManifestReader reader = ManifestReader.open(manifestFile)){
-                manifestRecords = reader.readAllRecords();
+                manifestData = reader.readAllRecords();
             }
-            long sequenceId = manifestRecords.stream().map(ManifestRecord::sequenceNumber).max(Long::compareTo).orElse(0L);
-            return new Manifest(manifestFile, sequenceId);
+            long sequenceId = Math.max(0, manifestData.lastSequenceNumber());
+            Manifest manifest = new Manifest(manifestFile, sequenceId);
+            if(manifestData.position() < fileSize) {
+                LOGGER.log(System.Logger.Level.WARNING, "Truncating manifest file: "+manifestFile.getAbsolutePath() + " from "+fileSize+ " to "+ manifestData.position());
+                manifest.truncateFile(manifestData.position());
+            }
+            return new InitialiseManifestResult(manifest, manifestData.records());
         }else{
             Manifest manifest = new Manifest(manifestFile, 0);
             manifest.rewrite(List.of());
-            return manifest;
+            return new InitialiseManifestResult(manifest, List.of());
         }
     }
 
@@ -76,5 +77,9 @@ public class Manifest {
     private byte[] encodeRecord(ManifestPayload manifestPayload) throws IOException{
         byte[] data = manifestPayload.encode();
         return RecordCodec.encodeRecord(data, sequenceNumber.incrementAndGet());
+    }
+
+    public void truncateFile(long position) throws IOException {
+        this.writer.truncateFile(position);
     }
 }

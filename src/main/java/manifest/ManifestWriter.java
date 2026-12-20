@@ -40,16 +40,20 @@ final class ManifestWriter {
 
             } catch (IOException | RuntimeException e) {
                 LOG.log(System.Logger.Level.ERROR, "Failed to append record to manifest: "+manifestFile.getAbsolutePath(), e);
-                try {
-                    channel.truncate(originalSize);
-                    channel.force(true);
-                } catch (IOException rollbackException) {
-                    LOG.log(System.Logger.Level.ERROR, "Failed to rollback the truncated record: "+manifestFile.getAbsolutePath(), rollbackException);
-                    throw new TruncationRollbackFailureException("Failed to rollback the truncated record: "+ manifestFile.getAbsolutePath() +" with rollback exception: "+ rollbackException.getMessage()+ " original exception: "+ e.getMessage());
-                }
+                truncateFile(originalSize);
 
                 throw e;
             }
+        }
+    }
+
+    void truncateFile(long position) throws IOException{
+        try(FileChannel channel = FileChannel.open(manifestFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)){
+            channel.truncate(position);
+            channel.force(true);
+        } catch (IOException rollbackException) {
+            LOG.log(System.Logger.Level.ERROR, "Failed to rollback the truncated record: "+manifestFile.getAbsolutePath(), rollbackException);
+            throw new TruncationRollbackFailureException("Failed to truncate the record: "+ manifestFile.getAbsolutePath() +" with exception: "+ rollbackException.getMessage());
         }
     }
 

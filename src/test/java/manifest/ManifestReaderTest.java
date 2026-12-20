@@ -41,7 +41,7 @@ public class ManifestReaderTest {
 
     private static List<String> read(Path manifest) throws IOException {
         try(ManifestReader reader = ManifestReader.open(manifest.toFile())){
-            return reader.readAllRecords().stream()
+            return reader.readAllRecords().records().stream()
                     .flatMap(record -> record.manifestPayload().getSegmentChangeLogs().stream())
                     .map(SegmentChangeLog::segmentId)
                     .toList();
