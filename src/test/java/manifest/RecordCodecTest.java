@@ -2,6 +2,8 @@ package manifest;
 
 import constants.SegmentAction;
 import manifest.RecordCodec.RecordHeader;
+import manifest.dto.ManifestRecord;
+import manifest.dto.SegmentChangeLog;
 import manifest.exceptions.CRCMismatchException;
 import manifest.exceptions.InvalidPayloadLengthException;
 import manifest.exceptions.LengthCorruptionException;

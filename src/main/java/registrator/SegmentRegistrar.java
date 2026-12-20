@@ -6,7 +6,7 @@ import exception.LiveSetBuildingException;
 import exception.ReadOnlyStoreException;
 import manifest.Manifest;
 import manifest.ManifestPayload;
-import manifest.SegmentChangeLog;
+import manifest.dto.SegmentChangeLog;
 import manifest.exceptions.TruncationRollbackFailureException;
 import memTable.MemTable;
 

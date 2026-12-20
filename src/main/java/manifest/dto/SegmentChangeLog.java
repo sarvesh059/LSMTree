@@ -1,4 +1,4 @@
-package manifest;
+package manifest.dto;
 
 import constants.SegmentAction;
 

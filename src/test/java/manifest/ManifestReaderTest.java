@@ -2,6 +2,7 @@ package manifest;
 
 import constants.FileConstants;
 import constants.SegmentAction;
+import manifest.dto.SegmentChangeLog;
 import manifest.exceptions.LengthCorruptionException;
 import manifest.exceptions.TruncatedRecordException;
 import manifest.exceptions.UnrecognisedRecordException;

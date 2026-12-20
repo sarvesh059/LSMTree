@@ -2,6 +2,7 @@ package manifest;
 
 import constants.FileConstants;
 import manifest.RecordCodec.RecordHeader;
+import manifest.dto.ManifestRecord;
 import manifest.exceptions.CRCMismatchException;
 import manifest.exceptions.InvalidPayloadLengthException;
 import manifest.exceptions.ShortHeaderException;

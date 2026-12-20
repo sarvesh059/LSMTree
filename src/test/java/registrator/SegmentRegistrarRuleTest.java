@@ -6,7 +6,7 @@ import core.key.KeyCodecImpl.IntegerKeyCodec;
 import exception.LiveSetBuildingException;
 import manifest.Manifest;
 import manifest.ManifestPayload;
-import manifest.SegmentChangeLog;
+import manifest.dto.SegmentChangeLog;
 import memTable.MemTable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

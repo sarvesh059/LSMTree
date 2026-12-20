@@ -1,5 +1,6 @@
 package manifest;
 
+import manifest.dto.ManifestRecord;
 import manifest.exceptions.CRCMismatchException;
 import manifest.exceptions.InvalidPayloadLengthException;
 import manifest.exceptions.LengthCorruptionException;

@@ -2,6 +2,8 @@ package manifest;
 
 import constants.FileConstants;
 import constants.SegmentAction;
+import manifest.dto.ManifestRecord;
+import manifest.dto.SegmentChangeLog;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;

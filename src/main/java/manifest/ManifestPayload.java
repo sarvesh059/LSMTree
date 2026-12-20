@@ -1,6 +1,7 @@
 package manifest;
 
 import constants.SegmentAction;
+import manifest.dto.SegmentChangeLog;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
