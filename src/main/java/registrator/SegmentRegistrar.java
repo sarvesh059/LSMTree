@@ -2,6 +2,7 @@ package registrator;
 
 import constants.SegmentAction;
 import core.Segment;
+import exception.DirectoryFsyncException;
 import exception.LiveSetBuildingException;
 import exception.ReadOnlyStoreException;
 import manifest.Manifest;
@@ -26,12 +27,14 @@ public class SegmentRegistrar<K extends Comparable<K>> {
     private final AtomicReference<Version<K>> version;
     private final Manifest manifest;
     private final AtomicBoolean readOnlyMode;
+    private long snapshotTriggerSize;
     private static final System.Logger LOGGER = System.getLogger(SegmentRegistrar.class.getName());
 
-    private SegmentRegistrar(Manifest manifest, Version<K> version) {
+    private SegmentRegistrar(Manifest manifest, Version<K> version, boolean readOnlyMode) {
         this.version = new AtomicReference<>(version);
-        this.readOnlyMode = new AtomicBoolean(false);
+        this.readOnlyMode = new AtomicBoolean(readOnlyMode);
         this.manifest = manifest;
+        this.snapshotTriggerSize = (long) Math.max(1_000_000, 1.5 * manifest.getFileSize());
     }
 
     public static <K extends  Comparable<K>> SegmentRegistrar<K> open(File manifestFile, MemTable<K> memTable, SegmentLoader<K> segmentLoader) throws IOException {
@@ -56,14 +59,22 @@ public class SegmentRegistrar<K extends Comparable<K>> {
             segments.add(segment);
         }
         Version<K> newVersion = new Version<>(memTable, segments);
-        createManifestSnapshot(manifest, segmentIds);
-        return new SegmentRegistrar<>(manifest, newVersion);
+        boolean readOnlyMode = false;
+        try{
+            createManifestSnapshot(manifest, segmentIds);
+        }catch (DirectoryFsyncException e){
+            readOnlyMode = true;
+        }
+        return new SegmentRegistrar<>(manifest, newVersion, readOnlyMode);
     }
 
-    private static void createManifestSnapshot(Manifest manifest, List<String> liveSegmentIds){
+    private static void createManifestSnapshot(Manifest manifest, List<String> liveSegmentIds) throws IOException {
         try{
             manifest.rewrite(liveSegmentIds);
-        }catch (IOException e){
+        } catch (DirectoryFsyncException e){
+            LOGGER.log(System.Logger.Level.WARNING, "Fail to fsync manifest to directory", e);
+            throw e;
+        } catch (IOException e){
             LOGGER.log(System.Logger.Level.WARNING, "Fail to rewrite manifest into 1 snapshot", e);
         }
     }
@@ -75,6 +86,7 @@ public class SegmentRegistrar<K extends Comparable<K>> {
         segmentChangeLogs.addAll(segmentsRemoved.stream().map(kSegment -> new SegmentChangeLog(kSegment.getDataFile().getName(), SegmentAction.REMOVED)).toList());
         return segmentChangeLogs;
     }
+
 
     public void flush(Segment<K> newSegment, MemTable<K> newMemtable) throws IOException {
         commit(List.of(newSegment), List.of(), Objects.requireNonNull(newMemtable));
@@ -107,6 +119,24 @@ public class SegmentRegistrar<K extends Comparable<K>> {
                 throw e;
             }
         }
+        createSnapshot();
+    }
+
+    void createSnapshot() throws IOException {
+        synchronized (this.manifestLock){
+            if(!this.isReadOnly() && this.manifest.getFileSize() > this.snapshotTriggerSize){
+                Version<K> version = this.getCurrentVersion();
+                List<Segment<K>> segments = version.segments();
+                List<String> segmentIds = segments.stream().map(kSegment -> kSegment.getDataFile().getName()).toList();
+                try{
+                    SegmentRegistrar.createManifestSnapshot(this.manifest, segmentIds);
+                } catch (DirectoryFsyncException e) {
+                    LOGGER.log(System.Logger.Level.ERROR, "SegmentRegistrar switched to read only mode after DirectoryFsyncException",e);
+                    this.readOnlyMode.set(true);
+                }
+                this.snapshotTriggerSize = (long) Math.max(1_000_000, 1.5 * manifest.getFileSize());
+            }
+        }
     }
 
     public Version<K> getCurrentVersion(){
@@ -116,5 +146,4 @@ public class SegmentRegistrar<K extends Comparable<K>> {
     public boolean isReadOnly(){
         return this.readOnlyMode.get();
     }
-
 }

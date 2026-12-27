@@ -74,6 +74,10 @@ public class Manifest {
         return this.manifestFile.toPath();
     }
 
+    public long getFileSize(){
+        return this.manifestFile.length();
+    }
+
     private byte[] encodeRecord(ManifestPayload manifestPayload) throws IOException{
         byte[] data = manifestPayload.encode();
         return RecordCodec.encodeRecord(data, sequenceNumber.incrementAndGet());

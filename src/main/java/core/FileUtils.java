@@ -1,5 +1,7 @@
 package core;
 
+import exception.DirectoryFsyncException;
+
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -25,7 +27,9 @@ public final class FileUtils {
             fileChannel.force(true);
         } catch (IOException e) {
             if (DIRECTORY_FSYNC_SUPPORTED) {
-                throw e;
+                IOException exception = new DirectoryFsyncException("Failed to sync directory: "+directory);
+                exception.addSuppressed(e);
+                throw exception;
             }
         }
     }
